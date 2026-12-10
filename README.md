@@ -124,6 +124,18 @@ claude mcp add tiktok-shop -- tiktok-shop-mcp
 }
 ```
 
+## Settlement and seller operations (pilot)
+
+| MCP tool | Purpose |
+|---|---|
+| `explain_settlement_tool` | Reconcile one statement against its paginated transaction rows using exact decimal arithmetic. Shows unmatched amounts and marks incomplete data; does not verify bank deposits. Requires `seller.finance.info`. |
+| `shop_exceptions_inbox_tool` | Flag old unshipped orders and pending return/refund requests. The order age threshold is seller-configured, not a TikTok deadline. Each source is checked independently, showing only its first page and marking partial coverage. |
+| `get_shipping_order_tool` / `get_shipping_package_tool` | Read order lines, package IDs, and shipping status for an exact shop. Omit buyer names, addresses, and notes. |
+| `confirm_seller_shipment_tool` | Preview or confirm a single seller-arranged shipment covering all lines of one eligible order. No existing packages, splitting, labels, TikTok Shipping, or batch shipping. Live mode requires independent operator and host opt-in. |
+| `preview_return_decision_tool` | Find a return in a bounded time window and check which initial return decisions are eligible, including rejection reasons. Does not approve, reject, or refund. Unified after-sales writes require validation of the exact request type, line-level decisions, and pilot eligibility. |
+
+Shipment uses TikTok's [Mark Package As Shipped](https://partner.tiktokshop.com/docv2/page/mark-package-as-shipped-202610) with a seller token, shop cipher and fulfillment scope. Set `TIKTOK_SHOP_SHIPMENT_PILOTS` to `shop_id:market` (comma-separated), using the verified **target** market and seller-shipping mode. This is separate from the existing write shop name and ID allowlists. `dry_run` remains true by default. To enable live calls, set `TIKTOK_SHOP_TRUST_HOST_APPROVAL=1` **only** for a host that presents the actual MCP confirmation form to a human and never answers it automatically. A tool argument is not approval. The server prompts for the exact prepared action, then checks the shop and order again; no automatic shipment resend, including after a 401. If the outcome is unknown, inspect the order and its packages before taking further action. All new workflows are fixture-tested, not validated against a live TikTok shop. Existing product writes retain their current behavior.
+
 ## Product writes (opt-in)
 
 Fourteen tools change a shop's listings, prices, stock or seller discounts. They are off unless you turn them on per shop.
