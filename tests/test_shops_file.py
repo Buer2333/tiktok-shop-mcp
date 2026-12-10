@@ -125,7 +125,7 @@ def test_update_unknown_shop_raises_without_default(tmp_path):
     write_shops_atomic(path, [_shop("A")])
 
     with pytest.raises(KeyError):
-        update_shop_on_disk(path, "Z", {"access_token": "z-2"})
+        update_shop_on_disk(path, "Z", {"access_token": "x"})
 
 
 def test_update_unknown_shop_appends_default_record(tmp_path):
@@ -134,9 +134,9 @@ def test_update_unknown_shop_appends_default_record(tmp_path):
 
     update_shop_on_disk(path, "Z", {"access_token": "z-2"}, default=_shop("Z"))
 
-    on_disk = {s["seller_name"]: s for s in read_shops(path)}
-    assert on_disk["A"]["access_token"] == "A-access-1"
-    assert on_disk["Z"]["access_token"] == "z-2"
+    on_disk = read_shops(path)
+    assert [s["seller_name"] for s in on_disk] == ["A", "Z"]
+    assert on_disk[1]["access_token"] == "z-2"
 
 
 def test_concurrent_updates_do_not_lose_writes_or_corrupt_file(tmp_path):
@@ -175,7 +175,6 @@ def test_config_save_shop_does_not_clobber_tokens_rotated_on_disk(tmp_path, monk
     # Simulate the cron refresher rotating B behind the server's back
     update_shop_on_disk(path, "B", {"refresh_token": "B-refresh-2"})
 
-    # Server refreshes A
     cfg.shops["A"].access_token = "A-access-2"
     cfg.shops["A"].refresh_token = "A-refresh-2"
     cfg.save_shop("A")
