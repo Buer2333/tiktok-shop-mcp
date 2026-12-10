@@ -95,6 +95,9 @@ class Host:
     def __init__(self, action="accept", approve=True, hook=None):
         self.action, self.approve, self.hook = action, approve, hook
         self.prompts = []
+        self.request_context = SimpleNamespace(session=SimpleNamespace(
+            client_capabilities=SimpleNamespace(elicitation=SimpleNamespace(form={}))
+        ))
 
     async def elicit(self, message, schema):
         self.prompts.append(json.loads(message.split("\n", 1)[1]))

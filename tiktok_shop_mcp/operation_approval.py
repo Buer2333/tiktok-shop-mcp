@@ -21,6 +21,13 @@ async def approved_operation(client, ctx, operation, payload, snapshot, read_sna
     """Approve just this operation. No bearer approval or caller-supplied flag."""
     if os.getenv("TIKTOK_SHOP_TRUST_HOST_APPROVAL") != "1" or ctx is None:
         raise WriteRefused("Live operations require an explicitly trusted human-approval MCP host.")
+    session = ctx.request_context.session
+    capabilities = getattr(session, "client_capabilities", None)
+    if capabilities is None:
+        capabilities = getattr(getattr(session, "client_params", None), "capabilities", None)
+    elicitation = getattr(capabilities, "elicitation", None)
+    if getattr(elicitation, "form", None) is None:
+        raise WriteRefused("The MCP host did not advertise confirmation-form support.")
     identity = _shop_identity(client.shop)
     preview = {"operation": operation, "seller_name": identity[0], "shop_id": identity[1],
                "request": payload, "current_state": snapshot}
