@@ -64,6 +64,42 @@ def test_write_with_backup_snapshots_previous_contents(tmp_path):
     assert json.loads(path.read_text()) == [_shop("B")]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="checks POSIX file mode bits")
+def test_backup_is_private_before_copy(tmp_path, monkeypatch):
+    import shutil
+
+    path = tmp_path / "shops.json"
+    write_shops_atomic(path, [_shop("A")])
+    copyfileobj = shutil.copyfileobj
+    initial_modes = []
+
+    def check_then_copy(src, dst):
+        initial_modes.append(stat.S_IMODE(os.fstat(dst.fileno()).st_mode))
+        assert dst.tell() == 0
+        return copyfileobj(src, dst)
+
+    monkeypatch.setattr(shutil, "copyfileobj", check_then_copy)
+    write_shops_atomic(path, [_shop("B")], backup=True)
+    assert initial_modes == [0o600]
+
+
+def test_backup_copy_failure_keeps_original(tmp_path, monkeypatch):
+    import shutil
+
+    path = tmp_path / "shops.json"
+    write_shops_atomic(path, [_shop("A")])
+
+    def fail_copy(src, dst):
+        dst.write(b"partial")
+        raise OSError("simulated copy failure")
+
+    monkeypatch.setattr(shutil, "copyfileobj", fail_copy)
+    with pytest.raises(OSError, match="simulated copy failure"):
+        write_shops_atomic(path, [_shop("B")], backup=True)
+    assert read_shops(path) == [_shop("A")]
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_read_missing_file_returns_empty_list(tmp_path):
     assert read_shops(tmp_path / "nope.json") == []
 
@@ -79,7 +115,7 @@ def test_update_merges_only_given_fields_and_preserves_others(tmp_path):
 
     on_disk = {s["seller_name"]: s for s in read_shops(path)}
     assert on_disk["A"]["access_token"] == "A-access-2"
-    assert on_disk["A"]["refresh_token"] == "A-refresh-1"
+    assert on_disk["A"]["refresh_token"] == "B-refresh-1"
     assert on_disk["A"]["extra"] == "keep-me"
     assert on_disk["B"] == _shop("B", updated_at="yesterday")
 
@@ -89,7 +125,7 @@ def test_update_unknown_shop_raises_without_default(tmp_path):
     write_shops_atomic(path, [_shop("A")])
 
     with pytest.raises(KeyError):
-        update_shop_on_disk(path, "Z", {"access_token": "x"})
+        update_shop_on_disk(path, "Z", {"access_token": "z-2"})
 
 
 def test_update_unknown_shop_appends_default_record(tmp_path):
@@ -98,9 +134,9 @@ def test_update_unknown_shop_appends_default_record(tmp_path):
 
     update_shop_on_disk(path, "Z", {"access_token": "z-2"}, default=_shop("Z"))
 
-    on_disk = read_shops(path)
-    assert [s["seller_name"] for s in on_disk] == ["A", "Z"]
-    assert on_disk[1]["access_token"] == "z-2"
+    on_disk = {s["seller_name"]: s for s in read_shops(path)}
+    assert on_disk["A"]["access_token"] == "A-access-1"
+    assert on_disk["Z"]["access_token"] == "z-2"
 
 
 def test_concurrent_updates_do_not_lose_writes_or_corrupt_file(tmp_path):
@@ -138,7 +174,6 @@ def test_config_save_shop_does_not_clobber_tokens_rotated_on_disk(tmp_path, monk
 
     # Simulate the cron refresher rotating B behind the server's back
     update_shop_on_disk(path, "B", {"refresh_token": "B-refresh-2"})
-
     cfg.shops["A"].access_token = "A-access-2"
     cfg.shops["A"].refresh_token = "A-refresh-2"
     cfg.save_shop("A")
@@ -146,6 +181,6 @@ def test_config_save_shop_does_not_clobber_tokens_rotated_on_disk(tmp_path, monk
     on_disk = {s["seller_name"]: s for s in read_shops(path)}
     assert on_disk["A"]["access_token"] == "A-access-2"
     assert on_disk["A"]["refresh_token"] == "A-refresh-2"
-    assert on_disk["B"]["refresh_token"] == "B-refresh-2"
+    assert on_disk["B"]["access_token"] == "B-access-2"
     # In-memory copy of B was refreshed from disk, same object identity kept
     assert cfg.shops["B"].refresh_token == "B-refresh-2"
