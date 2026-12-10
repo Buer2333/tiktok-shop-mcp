@@ -115,7 +115,7 @@ def test_update_merges_only_given_fields_and_preserves_others(tmp_path):
 
     on_disk = {s["seller_name"]: s for s in read_shops(path)}
     assert on_disk["A"]["access_token"] == "A-access-2"
-    assert on_disk["A"]["refresh_token"] == "B-refresh-1"
+    assert on_disk["A"]["refresh_token"] == "A-refresh-1"
     assert on_disk["A"]["extra"] == "keep-me"
     assert on_disk["B"] == _shop("B", updated_at="yesterday")
 
@@ -174,6 +174,8 @@ def test_config_save_shop_does_not_clobber_tokens_rotated_on_disk(tmp_path, monk
 
     # Simulate the cron refresher rotating B behind the server's back
     update_shop_on_disk(path, "B", {"refresh_token": "B-refresh-2"})
+
+    # Server refreshes A
     cfg.shops["A"].access_token = "A-access-2"
     cfg.shops["A"].refresh_token = "A-refresh-2"
     cfg.save_shop("A")
@@ -181,6 +183,6 @@ def test_config_save_shop_does_not_clobber_tokens_rotated_on_disk(tmp_path, monk
     on_disk = {s["seller_name"]: s for s in read_shops(path)}
     assert on_disk["A"]["access_token"] == "A-access-2"
     assert on_disk["A"]["refresh_token"] == "A-refresh-2"
-    assert on_disk["B"]["access_token"] == "B-access-2"
+    assert on_disk["B"]["refresh_token"] == "B-refresh-2"
     # In-memory copy of B was refreshed from disk, same object identity kept
     assert cfg.shops["B"].refresh_token == "B-refresh-2"
