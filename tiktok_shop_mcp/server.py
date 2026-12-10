@@ -13,9 +13,9 @@ from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Optional
 
 try:  # mcp>=2 renamed FastMCP to MCPServer; mcp.server.fastmcp is now a stub that raises
-    from mcp.server.mcpserver import MCPServer as FastMCP
+    from mcp.server.mcpserver import Context, MCPServer as FastMCP
 except ImportError:  # mcp<2
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.fastmcp import Context, FastMCP
 
 from .client import TikTokShopClient
 from .config import config
@@ -60,6 +60,14 @@ from .tools import (
     update_activity_times,
     deactivate_activity,
 )
+from .tools.seller_operations import (
+    exceptions_inbox,
+    mark_shipment,
+    return_decision_preview,
+    shipping_order,
+    shipping_package,
+)
+from .tools.settlement import explain_settlement
 from .write_guard import WriteRefused, require_write_shop
 
 logging.basicConfig(level=logging.INFO)
@@ -301,6 +309,60 @@ async def get_shop_transactions_tool(
         },
         indent=2,
     )
+
+
+def _exact_operations_client(seller_name: str) -> TikTokShopClient:
+    shop = config.shops.get(seller_name)
+    if shop is None:
+        raise ValueError("Provide the exact configured seller_name for this operation.")
+    client = _clients.get(seller_name)
+    if client is None or client.shop is not shop:
+        client = _clients[seller_name] = TikTokShopClient(shop)
+    return client
+
+
+@app.tool()
+@handle_errors
+async def explain_settlement_tool(seller_name: str, statement_id: str, max_pages: int = 10) -> str:
+    """Reconcile one statement against its transaction rows. Does not verify a bank deposit."""
+    client = _exact_operations_client(seller_name)
+    result = await explain_settlement(client, statement_id, max_pages)
+    return json.dumps({"seller_name": seller_name, **result}, indent=2)
+
+
+@app.tool()
+@handle_errors
+async def shop_exceptions_inbox_tool(seller_name: str, shipment_age_hours: int = 24,
+                                     lookback_days: int = 14) -> str:
+    """Flag aging unshipped orders and pending return/refund requests for one shop. Read-only; partial pages are marked."""
+    if not 1 <= lookback_days <= 90:
+        raise ValueError("lookback_days must be between 1 and 90")
+    client = _exact_operations_client(seller_name)
+    now = int(datetime.now().timestamp())
+    result = await exceptions_inbox(client, shipment_age_hours, now - lookback_days * 86400, now)
+    return json.dumps({"seller_name": seller_name, **result}, indent=2)
+
+
+@app.tool()
+@handle_errors
+async def get_shipping_order_tool(seller_name: str, order_id: str) -> str:
+    """Show order-line IDs, package IDs and order shipping metadata; does not show buyer details."""
+    return json.dumps(await shipping_order(_exact_operations_client(seller_name), order_id), indent=2)
+
+
+@app.tool()
+@handle_errors
+async def get_shipping_package_tool(seller_name: str, package_id: str) -> str:
+    """Read the carrier, tracking number and status of one TikTok Shop package."""
+    return json.dumps(await shipping_package(_exact_operations_client(seller_name), package_id), indent=2)
+
+
+@app.tool()
+@handle_errors
+async def preview_return_decision_tool(seller_name: str, return_id: str, start_time: int, end_time: int) -> str:
+    """Review one return and any available reject reasons without changing it; times are Unix seconds."""
+    result = await return_decision_preview(_exact_operations_client(seller_name), return_id, start_time, end_time)
+    return json.dumps({"seller_name": seller_name, **result}, indent=2)
 
 
 # ─── Product Tools ───
@@ -1169,6 +1231,20 @@ async def deactivate_products_tool(
     client = get_write_client(seller_name)
     result = await deactivate_products(client, product_ids=product_ids, dry_run=dry_run)
     return _write_result(client, result)
+
+
+@app.tool()
+@write_tool
+async def confirm_seller_shipment_tool(
+    seller_name: str, order_id: str, order_line_ids: List[str],
+    shipping_provider_id: str, tracking_number: str, ctx: Context, dry_run: bool = True,
+) -> str:
+    """Preview or confirm one seller-arranged shipment (all lines, one package). A live submission needs operator opt-in and human confirmation in a trusted MCP host."""
+    client = get_write_client(seller_name)
+    result = await mark_shipment(
+        client, ctx, order_id, order_line_ids, shipping_provider_id, tracking_number, dry_run,
+    )
+    return _write_result(client, {"success": result["outcome"] != "unknown", **result})
 
 
 # ─── Token Management ───
