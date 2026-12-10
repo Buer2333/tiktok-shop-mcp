@@ -40,6 +40,8 @@ async def shipping_order(client, order_id: str):
             "line_item_ids": sorted({item["id"] for item in lines if isinstance(item.get("id"), str)})
             if isinstance(lines, list) else None,
             "line_item_count": len(lines) if isinstance(lines, list) else None,
+            "has_combined_listing": any(item.get("combined_listing_skus") for item in lines)
+            if isinstance(lines, list) else None,
             "package_ids": sorted({item["id"] for item in packages if isinstance(item.get("id"), str)})
             if isinstance(packages, list) else None,
             "package_count": len(packages) if isinstance(packages, list) else None,
@@ -76,8 +78,8 @@ async def mark_shipment(client, ctx, order_id, order_line_ids, shipping_provider
     if (order["status"] != "AWAITING_SHIPMENT" or order["shipping_type"] != "SELLER"
             or order["fulfillment_type"] != "FULFILLMENT_BY_SELLER"
             or order["line_item_ids"] != ids or order["line_item_count"] != len(ids)
-            or order["package_count"] != 0):
-        raise WriteRefused("Only an unshipped seller-fulfilled, seller-shipped order with all lines and no existing package is supported.")
+            or order["has_combined_listing"] is not False or order["package_count"] != 0):
+        raise WriteRefused("Only an unshipped seller-fulfilled, seller-shipped order with all lines, no combined listings, and no existing package is supported.")
     path = f"/fulfillment/202610/orders/{oid}/packages"
     body = {"order_line_list": [{"order_line_id": line} for line in ids], "shipping_info_list": [
         {"shipping_provider_id": provider, "tracking_number": tracking_number}]}
@@ -180,6 +182,7 @@ async def return_decision_preview(client, return_id: str, start_time: int, end_t
                     } else "partial"
                 except Exception:
                     decisions = []  # A failed eligibility lookup is not a negative decision.
+                    eligibility = "lookup_failed"
             return {"sent": False, "outcome": "preview_only", "return": row,
                     "eligibility_status": eligibility, "decisions": decisions,
                     "note": "Eligibility is advisory and may change. Complete the decision in Seller Center."}

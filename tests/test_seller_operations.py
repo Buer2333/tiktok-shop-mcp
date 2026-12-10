@@ -54,19 +54,59 @@ async def test_explain_settlement_incomplete_never_reports_a_match(http, kind, i
     assert issue in result["issues"] and result["unmatched_settlement"] is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case,issue", [
+    ("changed", "statement_changed_during_pagination"),
+    ("repeat", "repeated_cursor"),
+    ("wrong_count", "row_count_mismatch"),
+    ("missing_currency", "missing_or_invalid_statement_total_or_currency"),
+    ("missing_identity", "statement_identity_missing_during_pagination"),
+    ("float_amount", "missing_or_invalid_row_amount_or_currency"),
+])
+async def test_explain_settlement_validates_page_consistency(http, case, issue):
+    def handler(req):
+        second = req.url.params.get("page_token") == "next"
+        assert not second or len(http.calls) == 2
+        data = {"id": 43, "currency": "USD", "total_settlement_amount": "0.30",
+                "total_count": 3 if case == "wrong_count" else 2,
+                "transactions": [{"id": "2" if second else "1", "type": "ORDER",
+                                  "settlement_amount": "0.20" if second else "0.10"}],
+                "next_page_token": "next" if not second or case == "repeat" else None}
+        if case == "changed" and second:
+            data["total_settlement_amount"] = "0.40"
+        if case == "missing_identity" and second:
+            del data["id"]
+        if case == "missing_currency":
+            del data["currency"]
+        if case == "float_amount" and second:
+            data["transactions"][0]["settlement_amount"] = 0.20
+        return reply(data)
+
+    http.handler = handler
+    result = await _call("explain_settlement_tool", seller_name=ALLOWED, statement_id="43")
+    assert result["status"] == "incomplete"
+    assert result["unmatched_settlement"] is None and issue in result["issues"]
+    assert len(http.calls) == 2
+
+
 @pytest.fixture
 def pilot(monkeypatch, http):
     monkeypatch.setenv("TIKTOK_SHOP_WRITE_SHOPS", ALLOWED)
     monkeypatch.setenv("TIKTOK_SHOP_SHIPMENT_PILOTS", f"{SHOP_IDS[ALLOWED]}:US")
     monkeypatch.setenv("TIKTOK_SHOP_TRUST_HOST_APPROVAL", "1")
-    state = {"order_status": "AWAITING_SHIPMENT", "post_status": 200}
+    state = {"order_status": "AWAITING_SHIPMENT", "post_status": 200, "combined_listing": False}
 
     def handler(req):
         if req.url.path == "/order/202507/orders":
             assert req.url.params["ids"] == "100"
+            if state.get("order_read_failed"):
+                return httpx.Response(403, json={"code": 1})
+            lines = [{"id": "200", "sku_id": "900"}]
+            if state["combined_listing"]:
+                lines[0]["combined_listing_skus"] = [{"sku_id": "901"}]
             return reply({"orders": [{"id": "100", "status": state["order_status"],
                                       "shipping_type": "SELLER", "fulfillment_type": "FULFILLMENT_BY_SELLER",
-                                      "line_items": [{"id": "200", "sku_id": "900"}], "packages": [],
+                                      "line_items": lines, "packages": [],
                                       "recipient_address": {"name": "Private Detail"}}]})
         if req.url.path == "/fulfillment/202610/orders/100/packages":
             assert req.method == "POST" and "access_token" not in req.url.params
@@ -153,6 +193,23 @@ async def test_shipment_fails_closed(http, pilot, monkeypatch, host_kind):
 
 
 @pytest.mark.asyncio
+async def test_shipment_refuses_when_order_cannot_be_rechecked(http, pilot):
+    host = Host(hook=lambda: pilot.update(order_read_failed=True))
+    result = await shipment(host)
+    assert result["refused"] and result["sent"] is False
+    assert "Could not re-check" in result["message"] and not writes(http)
+
+
+@pytest.mark.asyncio
+async def test_shipment_refuses_combined_listings(http, pilot):
+    pilot["combined_listing"] = True
+    host = Host()
+    result = await shipment(host)
+    assert result["refused"] and "combined listings" in result["message"]
+    assert not host.prompts and not writes(http)
+
+
+@pytest.mark.asyncio
 async def test_shipment_401_never_refreshes_or_resends(http, pilot):
     pilot["post_status"] = 401
     result = await shipment(Host())
@@ -185,19 +242,26 @@ async def test_exceptions_inbox_distinguishes_failed_and_partial_sources(http):
 
 
 @pytest.mark.asyncio
-async def test_preview_return_reads_eligibility_never_mutates(http):
+@pytest.mark.parametrize("provider_fails", [False, True])
+async def test_preview_return_reads_eligibility_never_mutates(http, provider_fails):
     def handler(req):
         if req.url.path == "/return_refund/202309/returns/search":
             return reply({"return_orders": [{"return_id": "800", "order_id": "100",
                           "return_status": "RETURN_OR_REFUND_REQUEST_PENDING", "refund_amount": {"refund_total": "4.00"}}]})
         assert req.method == "GET" and req.url.path == "/return_refund/202601/decision_eligibility"
         assert req.url.params["return_or_cancel_id"] == "800"
+        if provider_fails:
+            return httpx.Response(403, json={"code": 1})
         return reply({"decisions": [{"decision": "APPROVE_RETURN", "eligible": True},
                                     {"decision": "REJECT_RETURN", "eligible": True,
                                      "available_reject_reasons": [{"name": "R", "text": "Reason"}]}]})
     http.handler = handler
     result = await _call("preview_return_decision_tool", seller_name=ALLOWED, return_id="800",
                          start_time=1600, end_time=5000)
-    assert result["outcome"] == "preview_only" and result["eligibility_status"] == "checked"
-    assert result["decisions"][1]["rejection_reasons"] == [{"name": "R", "text": "Reason"}]
+    assert result["outcome"] == "preview_only"
+    if provider_fails:
+        assert result["eligibility_status"] == "lookup_failed" and result["decisions"] == []
+    else:
+        assert result["eligibility_status"] == "checked"
+        assert result["decisions"][1]["rejection_reasons"] == [{"name": "R", "text": "Reason"}]
     assert [r.url.path for r in writes(http)] == ["/return_refund/202309/returns/search"]

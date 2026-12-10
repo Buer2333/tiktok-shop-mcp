@@ -11,6 +11,7 @@ _MONEY = re.compile(r"-?[0-9]{1,24}(?:\.[0-9]{1,12})?")
 
 
 def _money(value):
+    # The API's decimal strings preserve precision; a JSON float does not.
     if isinstance(value, (str, int)) and _MONEY.fullmatch(str(value)):
         return Decimal(str(value))
     return None
@@ -31,11 +32,15 @@ async def explain_settlement(client, statement_id: str, max_pages: int = 10):
         page = await get_transactions(client, statement_id=statement_id, page_size=100,
                                       next_page_token=cursor)
         current = page["summary"]
-        if current["statement_id"] != statement_id:
+        returned_id = current.get("statement_id")
+        if summary is not None and returned_id is None:
+            problems.add("statement_identity_missing_during_pagination")
+            break
+        if str(returned_id) != statement_id:
             raise ValueError("TikTok did not return the requested statement")
         if summary is None:
             summary = current
-        elif any(current[key] != summary[key] for key in (
+        elif any(current.get(key) != summary.get(key) for key in (
             "currency", "total_settlement_amount", "total_reserve_amount", "payable_amount", "total_count"
         )):
             problems.add("statement_changed_during_pagination")

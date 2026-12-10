@@ -44,8 +44,15 @@ async def approved_operation(client, ctx, operation, payload, snapshot, read_sna
         raise WriteRefused("The action was not approved.")
     if _shop_identity(require_write_shop(identity[0])) != identity or _shop_identity(client.shop) != identity:
         raise WriteRefused("Shop identity changed. Preview and approve again.")
-    if await read_snapshot() != snapshot:
+    try:
+        current_snapshot = await read_snapshot()
+    except WriteRefused:
+        raise
+    except Exception:
+        raise WriteRefused("Could not re-check the resource after approval. Preview and approve again.") from None
+    if current_snapshot != snapshot:
         raise WriteRefused("The resource changed after preview. Preview and approve again.")
+    # The provider read awaited above can refresh credentials in place.
     if _shop_identity(require_write_shop(identity[0])) != identity or _shop_identity(client.shop) != identity:
         raise WriteRefused("Shop identity changed. Preview and approve again.")
     if asyncio.get_running_loop().time() >= deadline or os.getenv("TIKTOK_SHOP_TRUST_HOST_APPROVAL") != "1":
