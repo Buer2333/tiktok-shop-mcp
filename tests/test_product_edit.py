@@ -435,3 +435,189 @@ async def test_sku_names_pending_rename_not_undone(shop):
         "edit_product_tool", seller_name=ALLOWED, product_id=PID, sku_names={"A-1": "Red - 3 Rolls"}, dry_run=True
     )
     assert out.get("error") is not True
+
+
+# ---- fill_seller_skus: give existing SKUs with an empty seller_sku one, by SKU id ----
+
+BLANKS = {
+    **CURRENT,
+    "skus": CURRENT["skus"]
+    + [
+        {
+            "id": "1729000000000000201",
+            "seller_sku": "",
+            "price": {"currency": "USD", "sale_price": "31.99"},
+            "inventory": [{"warehouse_id": "7000", "quantity": 0}],
+            "sales_attributes": [
+                {"id": "100000", "name": "Color", "value_id": "711", "value_name": "Red", "sku_img": {"uri": "tos-us/red"}},
+                {"id": "200", "name": "Size", "value_id": "30", "value_name": "30in"},
+            ],
+        },
+        {
+            "id": "1729000000000000202",
+            "seller_sku": "",
+            "price": {"currency": "USD", "sale_price": "31.99"},
+            "inventory": [{"warehouse_id": "7000", "quantity": 0}],
+            "sales_attributes": [
+                {"id": "100000", "name": "Color", "value_id": "712", "value_name": "Blue", "sku_img": {"uri": "tos-us/blue"}},
+                {"id": "200", "name": "Size", "value_id": "30", "value_name": "30in"},
+            ],
+        },
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_fill_seller_skus_sets_only_the_named_blank_skus(shop):
+    shop.handler = _handler(BLANKS)
+    out = await _call(
+        "edit_product_tool",
+        seller_name=ALLOWED,
+        product_id=PID,
+        fill_seller_skus={"1729000000000000201": "A-30"},
+    )
+    assert out["dry_run"] is True and out["sent"] is False
+    base = edit_body_from_product(BLANKS)
+    body = out["request"]["body"]
+    assert [s["id"] for s in body["skus"]] == [s["id"] for s in base["skus"]]
+    filled = body["skus"][1]
+    assert filled["seller_sku"] == "A-30"
+    # everything else of the filled SKU is identical: id, price, inventory, attributes, image
+    assert {k: v for k, v in filled.items() if k != "seller_sku"} == {
+        k: v for k, v in base["skus"][1].items() if k != "seller_sku"
+    }
+    assert body["skus"][0] == base["skus"][0] and body["skus"][2] == base["skus"][2]
+    assert out["diff"]["seller_skus_filled"] == [{"sku_id": "1729000000000000201", "from": "", "to": "A-30"}]
+    assert {k: v for k, v in body.items() if k != "skus"} == {
+        k: v for k, v in base.items() if k != "skus"
+    } | {"category_version": "v2"}
+
+
+@pytest.mark.asyncio
+async def test_filled_seller_sku_can_be_used_by_sku_images_in_the_same_call(shop):
+    shop.handler = _handler(BLANKS)
+    out = await _call(
+        "edit_product_tool",
+        seller_name=ALLOWED,
+        product_id=PID,
+        fill_seller_skus={"1729000000000000202": "B-30"},
+        sku_images={"B-30": "tos-us/blue2"},
+    )
+    skus = {s["id"]: s for s in out["request"]["body"]["skus"]}
+    assert skus["1729000000000000202"]["sales_attributes"][0]["sku_img"] == {"uri": "tos-us/blue2"}
+
+
+@pytest.mark.asyncio
+async def test_fill_seller_skus_sends_when_asked(shop):
+    shop.handler = _handler(BLANKS)
+    out = await _call(
+        "edit_product_tool",
+        seller_name=ALLOWED,
+        product_id=PID,
+        fill_seller_skus={"1729000000000000201": "A-30", "1729000000000000202": "B-30"},
+        dry_run=False,
+    )
+    assert out["sent"] is True
+    put = [c for c in shop.calls if c.method == "PUT"]
+    assert len(put) == 1
+    sent = {s["id"]: s["seller_sku"] for s in json.loads(put[0].content)["skus"]}
+    assert sent["1729000000000000201"] == "A-30" and sent["1729000000000000202"] == "B-30"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fill,add,msg",
+    [
+        ({"1729000000000009999": "X-1"}, None, "not on this product"),
+        ({"1729000000000000101": "A-9"}, None, "already has seller_sku"),  # A-1 is not blank
+        ({"1729000000000000201": ""}, None, "non-empty"),
+        ({"1729000000000000201": " A-30"}, None, "spaces"),
+        ({"1729000000000000201": "x" * 51}, None, "at most 50"),
+        ({"1729000000000000201": "A-1"}, None, "already used"),  # clashes with an existing SKU
+        ({"1729000000000000201": "Z-1", "1729000000000000202": "Z-1"}, None, "already used"),  # clash inside the fill
+        ({"1729000000000000201": "A-2"}, [NEW_SKU], "already used"),  # clashes with add_skus
+    ],
+)
+async def test_bad_fill_seller_skus_send_nothing(shop, fill, add, msg):
+    shop.handler = _handler(BLANKS)
+    out = await _call(
+        "edit_product_tool",
+        seller_name=ALLOWED,
+        product_id=PID,
+        fill_seller_skus=fill,
+        add_skus=add,
+        dry_run=False,
+    )
+    assert out["error"] is True and msg in out["message"]
+    assert all(c.method == "GET" for c in shop.calls)
+
+
+@pytest.mark.asyncio
+async def test_submit_draft_refuses_fill_seller_skus(shop):
+    out = await _call(
+        "edit_product_tool",
+        seller_name=ALLOWED,
+        product_id=PID,
+        version="draft",
+        submit_draft=True,
+        fill_seller_skus={"1729000000000000201": "A-30"},
+    )
+    assert out["error"] is True and "submit_draft" in out["message"]
+
+
+# ---- pending review on products with several blank seller_skus (keyed by SKU id) ----
+
+
+def _blanks_in_review(which):
+    """BLANKS with the under-review version changing the image and name of the blank SKU at index `which`."""
+    review = json.loads(json.dumps(BLANKS))
+    review["status"] = "UNDER_REVIEW"
+    attr = review["skus"][which]["sales_attributes"][0]
+    attr["sku_img"] = {"uri": "tos-sg/reviewed"}
+    return review
+
+
+@pytest.mark.asyncio
+async def test_fill_does_not_undo_a_pending_change_on_a_non_last_blank_sku(shop):
+    # The pending change is on the FIRST blank SKU; keyed by seller_sku it hid behind the last "" entry.
+    shop.handler = _review_handler(BLANKS, _blanks_in_review(1))
+    out = await _call(
+        "edit_product_tool",
+        seller_name=ALLOWED,
+        product_id=PID,
+        fill_seller_skus={"1729000000000000201": "A-30", "1729000000000000202": "B-30"},
+        dry_run=False,
+    )
+    assert out["error"] is True and "still in review" in out["message"]
+    assert "sku_images[A-30]" in out["message"]
+    assert all(c.method == "GET" for c in shop.calls)
+
+
+@pytest.mark.asyncio
+async def test_fill_with_the_pending_value_passed_again_is_accepted(shop):
+    # Pending change on the LAST blank SKU: passing the reviewed image again (by the filled value) clears the guard.
+    shop.handler = _review_handler(BLANKS, _blanks_in_review(2))
+    out = await _call(
+        "edit_product_tool",
+        seller_name=ALLOWED,
+        product_id=PID,
+        fill_seller_skus={"1729000000000000201": "A-30", "1729000000000000202": "B-30"},
+        sku_images={"B-30": "tos-sg/reviewed"},
+        dry_run=False,
+    )
+    assert out.get("error") is not True and out["sent"] is True
+
+
+@pytest.mark.asyncio
+async def test_pending_added_sku_passed_again_counts_as_kept(shop):
+    review = json.loads(json.dumps(CURRENT))
+    review["status"] = "UNDER_REVIEW"
+    review["skus"].append({**json.loads(json.dumps(NEW_SKU)), "id": "1729000000000000999",
+                           "price": {"currency": "USD", "sale_price": "17.99"}})
+    shop.handler = _review_handler(CURRENT, review)
+    out = await _call("edit_product_tool", seller_name=ALLOWED, product_id=PID, changes={"title": "T"}, dry_run=False)
+    assert out["error"] is True and "skus" in out["message"]
+    out = await _call(
+        "edit_product_tool", seller_name=ALLOWED, product_id=PID, changes={"title": "T"}, add_skus=[NEW_SKU], dry_run=True
+    )
+    assert out.get("error") is not True

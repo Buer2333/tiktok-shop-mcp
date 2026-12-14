@@ -130,6 +130,51 @@ def _apply_sku_names(body: Dict[str, Any], sku_names: Dict[str, str]) -> List[Di
     return changes
 
 
+def _check_fill_values(fill_seller_skus: Dict[str, str]) -> None:
+    """Format checks that need no read-back."""
+    for sku_id, value in fill_seller_skus.items():
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"fill_seller_skus[{sku_id!r}] must be a non-empty string")
+        if value != "".join(value.split()):
+            raise ValueError(f"fill_seller_skus[{sku_id!r}] = {value!r} contains spaces")
+        if len(value) > SKU_NAME_MAX_LEN:
+            raise ValueError(
+                f"fill_seller_skus[{sku_id!r}] is {len(value)} chars; this tool allows at most {SKU_NAME_MAX_LEN}"
+            )
+
+
+def _apply_fill_seller_skus(
+    body: Dict[str, Any], fill_seller_skus: Dict[str, str], add_skus: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Set seller_sku on existing SKUs that have none, matched by SKU id; return from/to rows.
+
+    Only empty seller_skus are filled: a SKU that already has one may be paired
+    with the ERP by it, and changing it would silently break that pairing.
+    Values must stay unique across the product, including add_skus.
+    """
+    by_id = {str(s.get("id")): s for s in body["skus"]}
+    unknown = sorted(set(fill_seller_skus) - set(by_id))
+    if unknown:
+        raise ValueError(f"fill_seller_skus names SKU ids not on this product: {unknown}")
+    has_one = sorted(k for k in fill_seller_skus if (by_id[k].get("seller_sku") or "").strip())
+    if has_one:
+        raise ValueError(
+            f"fill_seller_skus only fills empty ones; these SKU ids already has seller_sku: "
+            f"{[(k, by_id[k].get('seller_sku')) for k in has_one]}"
+        )
+    taken = [s.get("seller_sku") for k, s in by_id.items() if k not in fill_seller_skus and s.get("seller_sku")]
+    taken += [s.get("seller_sku") for s in add_skus]
+    values = list(fill_seller_skus.values())
+    clash = sorted({v for v in values if v in taken or values.count(v) > 1})
+    if clash:
+        raise ValueError(f"fill_seller_skus value already used on this product (or repeated): {clash}")
+    changes = []
+    for sku_id, value in fill_seller_skus.items():
+        changes.append({"sku_id": sku_id, "from": by_id[sku_id].get("seller_sku") or "", "to": value})
+        by_id[sku_id]["seller_sku"] = value
+    return changes
+
+
 def edit_path(product_id: str) -> str:
     return f"/product/{API_VERSION}/products/{product_id}"
 
@@ -242,9 +287,11 @@ def _uri_key(uri: Any) -> str:
     return str(uri or "").rsplit("/", 1)[-1]
 
 
-def _pending_view(p: Dict[str, Any]) -> Dict[str, Any]:
+def _pending_view(p: Dict[str, Any], key_of) -> Dict[str, Any]:
     """The fields a buyer sees, in a form comparable between a read-back and an edit body.
 
+    Per-SKU fields are keyed by key_of(sku) (the SKU id), not by seller_sku:
+    several SKUs can share an empty seller_sku, and fill_seller_skus changes it.
     key_product_features is left out: the under-review read-back omits it.
     """
     skus = p.get("skus") or []
@@ -254,23 +301,39 @@ def _pending_view(p: Dict[str, Any]) -> Dict[str, Any]:
         "main_images": [_uri_key(i.get("uri")) for i in p.get("main_images") or []],
         "video": (p.get("video") or {}).get("id"),
         "sku_images": {
-            s.get("seller_sku"): _uri_key(((s.get("sales_attributes") or [{}])[0].get("sku_img") or {}).get("uri"))
+            key_of(s): _uri_key(((s.get("sales_attributes") or [{}])[0].get("sku_img") or {}).get("uri"))
             for s in skus
         },
-        "sku_names": {
-            s.get("seller_sku"): (s.get("sales_attributes") or [{}])[0].get("value_name") for s in skus
-        },
+        "sku_names": {key_of(s): (s.get("sales_attributes") or [{}])[0].get("value_name") for s in skus},
         "prices": {
-            s.get("seller_sku"): (s.get("price") or {}).get("sale_price") or (s.get("price") or {}).get("amount")
+            key_of(s): (s.get("price") or {}).get("sale_price") or (s.get("price") or {}).get("amount")
             for s in skus
         },
-        "skus": sorted(str(s.get("seller_sku")) for s in skus),
+        "skus": sorted(key_of(s) for s in skus),
     }
 
 
 def _pending_losses(live: Dict[str, Any], review: Dict[str, Any], body: Dict[str, Any]) -> List[str]:
     """Fields changed in the under-review version that this body would put back to the live value."""
-    lv, rv, bv = _pending_view(live), _pending_view(review), _pending_view(body)
+    # Every SKU is keyed by its id. A new SKU in the body (add_skus, no id yet)
+    # takes the id of the under-review SKU with the same seller_sku, so a SKU
+    # added by the pending edit and passed again counts as kept.
+    review_id_by_seller = {
+        s.get("seller_sku"): str(s.get("id")) for s in review.get("skus") or [] if s.get("seller_sku") and s.get("id")
+    }
+
+    def key_of(s: Dict[str, Any]) -> str:
+        if s.get("id"):
+            return str(s["id"])
+        return review_id_by_seller.get(s.get("seller_sku")) or f"new:{s.get('seller_sku')}"
+
+    labels: Dict[str, str] = {}
+    for prod in (body, review, live):
+        for s in prod.get("skus") or []:
+            if s.get("seller_sku") and key_of(s) not in labels:
+                labels[key_of(s)] = s["seller_sku"]
+
+    lv, rv, bv = (_pending_view(x, key_of) for x in (live, review, body))
     lost = []
     for field in ("title", "description", "main_images", "video", "skus"):
         if rv[field] != lv[field] and bv[field] != rv[field]:
@@ -278,7 +341,7 @@ def _pending_losses(live: Dict[str, Any], review: Dict[str, Any], body: Dict[str
     for field in ("sku_images", "sku_names", "prices"):
         for sku, value in rv[field].items():
             if value != lv[field].get(sku) and bv[field].get(sku) != value:
-                lost.append(f"{field}[{sku}]")
+                lost.append(f"{field}[{labels.get(sku, sku)}]")
     return lost
 
 
@@ -295,6 +358,7 @@ async def edit_product(
     sku_names: Optional[Dict[str, str]] = None,
     submit_draft: bool = False,
     allow_overwrite_pending: bool = False,
+    fill_seller_skus: Optional[Dict[str, str]] = None,
     **kwargs,
 ) -> Dict[str, Any]:
     """Edit a product through Edit Product, starting from its current read-back.
@@ -322,6 +386,14 @@ async def edit_product(
     to the same name; empty names, unknown seller_skus, names over 50 chars
     (a guard, not a platform fact) and a rename that makes two SKUs'
     attribute combinations identical are refused.
+    fill_seller_skus: {sku_id: seller_sku} gives existing SKUs whose seller_sku
+    is empty a seller_sku, matched by SKU id (empty ones cannot be told apart
+    by seller_sku). Only empty ones are filled; the SKU id, price, inventory
+    and attributes are untouched. Applied before sku_images / sku_packages /
+    sku_names, so those can name the new value in the same call. Refused:
+    unknown ids, SKUs that already have a seller_sku, empty values or values
+    with spaces, values over 50 chars, and values already used on the product
+    (existing SKUs, add_skus, or repeated within the fill).
     submit_draft: send a draft to audit as it is (save_mode LISTING). Only
     with version="draft" and nothing else to change, so a submission never
     carries an unreviewed edit.
@@ -338,16 +410,20 @@ async def edit_product(
     sku_images = dict(sku_images or {})
     sku_packages = dict(sku_packages or {})
     sku_names = dict(sku_names or {})
+    fill_seller_skus = {str(k): v for k, v in (fill_seller_skus or {}).items()}
     if submit_draft:
         if version != "draft":
             raise ValueError('submit_draft needs version="draft"')
-        if set(changes) - {"save_mode"} or add_skus or sku_images or sku_packages or sku_names:
+        if set(changes) - {"save_mode"} or add_skus or sku_images or sku_packages or sku_names or fill_seller_skus:
             raise ValueError("submit_draft sends the draft as it is; save other edits as a draft first")
         if changes.get("save_mode", "LISTING") != "LISTING":
             raise ValueError('submit_draft sends save_mode "LISTING"')
         changes = {"save_mode": "LISTING"}
-    if not changes and not add_skus and not sku_images and not sku_packages and not sku_names:
-        raise ValueError("Nothing to edit: pass changes, add_skus, sku_images, sku_packages and/or sku_names")
+    if not changes and not add_skus and not sku_images and not sku_packages and not sku_names and not fill_seller_skus:
+        raise ValueError(
+            "Nothing to edit: pass changes, add_skus, sku_images, sku_packages, sku_names and/or fill_seller_skus"
+        )
+    _check_fill_values(fill_seller_skus)
     for k, v in sku_packages.items():
         _check_sku_package(k, v)
     for k, v in sku_images.items():
@@ -389,6 +465,8 @@ async def edit_product(
         raise ValueError("Read-back has no leaf category; refusing to send a body without category_id")
     for k, v in changes.items():
         body[k] = _wrap_images(v) if k == "main_images" else v
+    # First, so sku_images / sku_packages / sku_names can name the filled values.
+    filled = _apply_fill_seller_skus(body, fill_seller_skus, add_skus) if fill_seller_skus else []
     images_changed = []
     if sku_images:
         by_seller = {s.get("seller_sku"): s for s in body["skus"]}
@@ -440,6 +518,7 @@ async def edit_product(
     diff["sku_images_changed"] = sorted(set(images_changed))
     diff["sku_packages_changed"] = sorted(packages_changed)
     diff["sku_names_changed"] = names_changed
+    diff["seller_skus_filled"] = filled
     if dry_run:
         return {"dry_run": True, "sent": False, "based_on": version, "diff": diff, "request": request}
 
