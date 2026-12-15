@@ -175,8 +175,10 @@ class TikTokShopClient:
         form: Optional[Dict[str, str]] = None,
         skip_cipher: bool = False,
         _retried_auth: bool = False,
+        *,
+        retry_auth: bool = True,
     ) -> Dict[str, Any]:
-        """Send one write request, exactly once.
+        """Send a write request; set retry_auth=False to disable even a 401 resend.
 
         Unlike _do_request this is not wrapped in mcp_retry: a write that
         timed out may still have been applied, and retrying a create would
@@ -246,7 +248,7 @@ class TikTokShopClient:
         # auth layer before any business logic, so one resend after refreshing
         # the token cannot double-apply. This is an assumption, not documented
         # behaviour; if it ever proves false, remove this resend.
-        if response.status_code == 401 and not _retried_auth:
+        if response.status_code == 401 and retry_auth and not _retried_auth:
             logger.info(f"[{self.shop.seller_name}] 401 on write, refreshing token and retrying once")
             try:
                 await self.refresh_access_token()
@@ -259,9 +261,7 @@ class TikTokShopClient:
                 skip_cipher=skip_cipher, _retried_auth=True,
             )
         if response.status_code == 401:
-            raise Exception(
-                f"[{self.shop.seller_name}] Token invalid even after refresh. Re-authorize the app."
-            )
+            raise Exception(f"[{self.shop.seller_name}] Write authorization failed. Check app scopes and credentials.")
         if response.status_code >= 400:
             raise Exception(
                 f"[{self.shop.seller_name}] HTTP {response.status_code} from {method} {path}: "
