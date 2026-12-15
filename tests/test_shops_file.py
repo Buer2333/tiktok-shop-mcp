@@ -64,6 +64,42 @@ def test_write_with_backup_snapshots_previous_contents(tmp_path):
     assert json.loads(path.read_text()) == [_shop("B")]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="checks POSIX file mode bits")
+def test_backup_is_private_before_copy(tmp_path, monkeypatch):
+    import shutil
+
+    path = tmp_path / "shops.json"
+    write_shops_atomic(path, [_shop("A")])
+    copyfileobj = shutil.copyfileobj
+    initial_modes = []
+
+    def check_then_copy(src, dst):
+        initial_modes.append(stat.S_IMODE(os.fstat(dst.fileno()).st_mode))
+        assert dst.tell() == 0
+        return copyfileobj(src, dst)
+
+    monkeypatch.setattr(shutil, "copyfileobj", check_then_copy)
+    write_shops_atomic(path, [_shop("B")], backup=True)
+    assert initial_modes == [0o600]
+
+
+def test_backup_copy_failure_keeps_original(tmp_path, monkeypatch):
+    import shutil
+
+    path = tmp_path / "shops.json"
+    write_shops_atomic(path, [_shop("A")])
+
+    def fail_copy(src, dst):
+        dst.write(b"partial")
+        raise OSError("simulated copy failure")
+
+    monkeypatch.setattr(shutil, "copyfileobj", fail_copy)
+    with pytest.raises(OSError, match="simulated copy failure"):
+        write_shops_atomic(path, [_shop("B")], backup=True)
+    assert read_shops(path) == [_shop("A")]
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_read_missing_file_returns_empty_list(tmp_path):
     assert read_shops(tmp_path / "nope.json") == []
 
