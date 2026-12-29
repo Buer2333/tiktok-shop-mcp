@@ -109,16 +109,26 @@ def write_shops_atomic(
     """Replace shops.json with `shops`, atomically and owner-only.
 
     With backup=True the previous file is first copied to
-    shops.json.bak.YYYYMMDD-HHMMSS. Returns the backup path, if one was made.
+    a unique shops.json.bak.YYYYMMDD-HHMMSS.* file. Returns its path, if made.
     """
     _ensure_dir(path)
 
     bak: Optional[Path] = None
     if backup and path.exists():
         ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-        bak = path.with_name(f"{path.name}.bak.{ts}")
-        shutil.copy2(path, bak)
-        os.chmod(bak, 0o600)
+        # Create the backup owner-only before writing any credential bytes.
+        dst = tempfile.NamedTemporaryFile(
+            dir=path.parent, prefix=f"{path.name}.bak.{ts}.", delete=False
+        )
+        bak = Path(dst.name)
+        try:
+            with dst, path.open("rb") as src:
+                shutil.copyfileobj(src, dst)
+                dst.flush()
+                os.fsync(dst.fileno())
+        except BaseException:
+            bak.unlink(missing_ok=True)
+            raise
 
     # mkstemp gives a unique name and creates the file 0600; fchmod is belt
     # and braces in case a platform ignores the mode.
