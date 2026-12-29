@@ -13,7 +13,7 @@ Built for sellers and agencies who operate TikTok Shops and want their AI assist
 - **Human-friendly dates** — pass `start_date=2026-07-01` + an IANA timezone instead of unix timestamps; the server handles conversion
 - **Token lifecycle** — inspect expiry and refresh access tokens (single shop or all shops) without leaving the conversation
 - **Resilient by default** — all requests go through [`mcp-retry`](https://github.com/Buer2333/mcp-retry) (exponential backoff + jitter on 429/5xx/network errors)
-- **Read-only by default** — write tools exist (image and file upload, create, partial and full edit, activate/deactivate, stock, list prices, seller discounts), but every one of them refuses until you list the shop's exact name in `TIKTOK_SHOP_WRITE_SHOPS`, and each defaults to a dry run. See [Product writes](#product-writes-opt-in). Otherwise the only thing the server writes is your own `shops.json`, when it refreshes tokens, with owner-only (`0600`) permissions. If you never need writes, authorize the Partner Center app with read scopes only
+- **Read-only by default** — write tools exist (image and file upload, create, partial and full edit, activate/deactivate, stock, list prices, seller discounts), but every one of them refuses until you list the shop's exact name in `TIKTOK_SHOP_WRITE_SHOPS` and its shop_id in `TIKTOK_SHOP_WRITE_SHOP_IDS`, and each defaults to a dry run. See [Product writes](#product-writes-opt-in). Otherwise the only thing the server writes is your own `shops.json`, when it refreshes tokens, with owner-only (`0600`) permissions. If you never need writes, authorize the Partner Center app with read scopes only
 
 ## Tools
 
@@ -153,13 +153,17 @@ Fourteen tools change a shop's listings, prices, stock or seller discounts. They
 
 1. `seller_name` is given and matches a `shops.json` entry **exactly**. The read tools' partial, case-insensitive match and first-shop fallback do not apply: `"MY SHOP"` will not select `"MY SHOP US"`.
 2. That exact name is listed in the `TIKTOK_SHOP_WRITE_SHOPS` environment variable (comma-separated). Unset or empty means every write tool refuses, dry runs included.
+3. The `shop_id` stored under that name in `shops.json` is listed in the `TIKTOK_SHOP_WRITE_SHOP_IDS` environment variable (comma-separated). This pins the credentials, not just the name: if another shop's credentials end up under an allowed name, the write is still refused. Unset or empty means every write tool refuses.
 
 ```json
 {
   "mcpServers": {
     "tiktok-shop": {
       "command": "tiktok-shop-mcp",
-      "env": { "TIKTOK_SHOP_WRITE_SHOPS": "MY SHOP US" }
+      "env": {
+        "TIKTOK_SHOP_WRITE_SHOPS": "MY SHOP US",
+        "TIKTOK_SHOP_WRITE_SHOP_IDS": "7000000000000000000"
+      }
     }
   }
 }
