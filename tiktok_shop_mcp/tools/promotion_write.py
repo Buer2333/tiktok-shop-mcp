@@ -26,6 +26,8 @@ CREATE_ACTIVITY_PATH = f"/promotion/{API_VERSION}/activities"
 ACTIVITY_TYPE = "FIXED_PRICE"
 PRODUCT_LEVEL = "VARIATION"
 CLOSED_STATUSES = {"EXPIRED", "DEACTIVATED"}
+# The platform rejects a longer period as an invalid time period (17029001 / 17029007).
+MAX_ACTIVITY_SECONDS = 90 * 24 * 60 * 60
 
 
 def activity_products_path(activity_id: str) -> str:
@@ -51,6 +53,16 @@ def _money(value: Any, what: str) -> Decimal:
     return d
 
 
+def _check_activity_length(begin_time: int, end_time: int) -> None:
+    if end_time - begin_time > MAX_ACTIVITY_SECONDS:
+        raise ValueError(
+            f"An activity can run for at most 90 days, and TikTok Shop rejects a longer one as an invalid "
+            f"time period (17029001 / 17029007). With begin_time {begin_time} the latest end_time is "
+            f"{begin_time + MAX_ACTIVITY_SECONDS}, got {end_time}. To run longer, create a follow-up "
+            f"activity that begins when this one ends."
+        )
+
+
 async def create_discount_activity(
     client,
     title: str,
@@ -69,6 +81,7 @@ async def create_discount_activity(
         raise ValueError("begin_time and end_time must be Unix seconds")
     if end_time <= begin_time:
         raise ValueError("end_time must be after begin_time")
+    _check_activity_length(begin_time, end_time)
     body = {
         "title": title,
         "activity_type": ACTIVITY_TYPE,
@@ -206,6 +219,7 @@ async def update_activity_times(
     begin_time = int(a.get("begin_time"))
     if end_time <= begin_time:
         raise ValueError("end_time must be after the activity's begin_time")
+    _check_activity_length(begin_time, end_time)
     body = {
         "activity_id": activity_id,
         "title": (title or a.get("title") or "").strip(),

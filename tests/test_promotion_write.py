@@ -56,6 +56,8 @@ def shop(monkeypatch, http):  # noqa: F811
     return http
 
 
+DAYS_90 = 90 * 24 * 60 * 60
+
 PRICES = [{"product_id": PID, "prices": {"A-1": "19.99", "A-2": "14.99"}}]
 
 
@@ -88,6 +90,26 @@ async def test_create_dry_run_sends_nothing_and_send_reads_back(shop):
 async def test_create_refuses_bad_times(shop):
     out = await _call("create_discount_activity_tool", seller_name=ALLOWED, title="x", begin_time=20, end_time=10, dry_run=False)
     assert out["error"] is True and shop.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_create_refuses_more_than_90_days(shop, dry_run):
+    out = await _call(
+        "create_discount_activity_tool", seller_name=ALLOWED, title="x", begin_time=10, end_time=10 + DAYS_90 + 1,
+        dry_run=dry_run,
+    )
+    assert out["error"] is True and "at most 90 days" in out["message"] and "follow-up" in out["message"]
+    assert shop.calls == []
+
+
+@pytest.mark.asyncio
+async def test_create_allows_exactly_90_days(shop):
+    kw = {"seller_name": ALLOWED, "title": "x", "begin_time": 10, "end_time": 10 + DAYS_90}
+    out = await _call("create_discount_activity_tool", **kw)
+    assert out["sent"] is False and out["request"]["body"]["end_time"] == 10 + DAYS_90
+    out = await _call("create_discount_activity_tool", dry_run=False, **kw)
+    assert out["sent"] is True and [c.method for c in shop.calls] == ["POST", "GET"]
 
 
 @pytest.mark.asyncio
@@ -169,6 +191,25 @@ async def test_update_end_time_refusals(shop):
     assert out["error"] is True and all(c.method == "GET" for c in shop.calls)
     out = await _call("update_discount_activity_end_tool", seller_name=OTHER, activity_id=AID, end_time=1799000000, dry_run=False)
     assert out["refused"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_update_end_time_refuses_more_than_90_days(shop, dry_run):
+    # Only the read that fetches begin_time goes out, never the PUT.
+    end_time = ACTIVITY["begin_time"] + DAYS_90 + 1
+    out = await _call(
+        "update_discount_activity_end_tool", seller_name=ALLOWED, activity_id=AID, end_time=end_time, dry_run=dry_run
+    )
+    assert out["error"] is True and "at most 90 days" in out["message"]
+    assert [c.method for c in shop.calls] == ["GET"]
+
+
+@pytest.mark.asyncio
+async def test_update_end_time_allows_exactly_90_days(shop):
+    end_time = ACTIVITY["begin_time"] + DAYS_90
+    out = await _call("update_discount_activity_end_tool", seller_name=ALLOWED, activity_id=AID, end_time=end_time)
+    assert out["sent"] is False and out["request"]["body"]["end_time"] == end_time
 
 
 @pytest.mark.asyncio
